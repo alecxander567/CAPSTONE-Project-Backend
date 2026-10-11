@@ -67,18 +67,11 @@ EVENT_TITLES = [
 # LOCATIONS
 # -------------------------------------------------------------
 LOCATIONS = [
-    "Gymnasium",
-    "Covered Court",
-    "University Oval",
-    "AVR (Audio-Visual Room)",
-    "Main Auditorium",
-    "Field Grounds",
-    "Library Hall",
-    "Multi-Purpose Hall",
-    "Open Grounds",
-    "Computer Laboratory",
-    "Function Hall",
-    "Quadrangle",
+    "Highschool/College Gym",
+    "Elementary Gym",
+    "AVR High School",
+    "AVR Elementary",
+    "School Field Grounds",
 ]
 
 
@@ -106,61 +99,61 @@ def _build_calendar():
         # -- JUNE 2026 --
         {
             "title": "Enrollment 4th year",
-            "location": "AVR (Audio-Visual Room)",
+            "location": "AVR High School",
             "description": "Enrollment for 4th year students.",
             "days": one(d(6, 9)),
         },
         {
             "title": "Enrollment 3rd year",
-            "location": "AVR (Audio-Visual Room)",
+            "location": "AVR High School",
             "description": "Enrollment for 3rd year students.",
             "days": one(d(6, 10)),
         },
         {
             "title": "Enrollment 2nd year",
-            "location": "AVR (Audio-Visual Room)",
+            "location": "AVR High School",
             "description": "Enrollment for 2nd year students.",
             "days": one(d(6, 11)),
         },
         {
             "title": "Enrollment 1st year",
-            "location": "AVR (Audio-Visual Room)",
+            "location": "AVR High School",
             "description": "Enrollment for 1st year students.",
             "days": one(d(6, 12)),
         },
         {
             "title": "Enrollment for transferees and late enrollees",
-            "location": "AVR (Audio-Visual Room)",
+            "location": "AVR High School",
             "description": "Enrollment for transferees and late enrollees (1st batch).",
             "days": range_days(d(6, 13), 2, *FULL_DAY),  # Jun 13-14
         },
         {
             "title": "Enrollment for transferees and late enrollees",
-            "location": "AVR (Audio-Visual Room)",
+            "location": "AVR High School",
             "description": "Enrollment for transferees and late enrollees (2nd batch).",
             "days": range_days(d(6, 16), 2, *FULL_DAY),  # Jun 16-17
         },
         {
             "title": "Start of Class",
-            "location": "Quadrangle",
+            "location": "School Field Grounds",
             "description": "Official start of classes for the first semester.",
             "days": one(d(6, 18), MORNING),
         },
         {
             "title": "Major and Minor Clubs Listing and Election of Officers",
-            "location": "Function Hall",
+            "location": "Highschool/College Gym",
             "description": "Clubs listing and election of officers.",
             "days": one(d(6, 19)),
         },
         {
             "title": "Orientation of Students",
-            "location": "Main Auditorium",
+            "location": "Highschool/College Gym",
             "description": "Orientation for all students.",
             "days": one(d(6, 20)),
         },
         {
             "title": "Leadership Training",
-            "location": "Function Hall",
+            "location": "Highschool/College Gym",
             "description": "Leadership training for student officers.",
             "days": one(d(6, 21)),
         },
@@ -168,37 +161,37 @@ def _build_calendar():
         # -- JULY 2026 --
         {
             "title": "Symposium on Gender and Development (GAD)",
-            "location": "Main Auditorium",
+            "location": "Highschool/College Gym",
             "description": "Symposium on Gender and Development.",
             "days": one(d(7, 5)),
         },
         {
             "title": "Basketball Try Out for Varsity",
-            "location": "Gymnasium",
+            "location": "Highschool/College Gym",
             "description": "Basketball varsity tryouts.",
             "days": range_days(d(7, 7), 5, *AFTERNOON),  # Jul 7-11
         },
         {
             "title": "Volleyball Try Out for Varsity",
-            "location": "Gymnasium",
+            "location": "Highschool/College Gym",
             "description": "Volleyball varsity tryouts.",
             "days": range_days(d(7, 14), 5, *AFTERNOON),  # Jul 14-18
         },
         {
             "title": "Table Tennis Try Out for Varsity",
-            "location": "Covered Court",
+            "location": "School Field Grounds",
             "description": "Table tennis varsity tryouts.",
             "days": range_days(d(7, 21), 2, *AFTERNOON),  # Jul 21-22
         },
         {
             "title": "Badminton Try Out for Varsity",
-            "location": "Covered Court",
+            "location": "School Field Grounds",
             "description": "Badminton varsity tryouts.",
             "days": range_days(d(7, 23), 2, *AFTERNOON),  # Jul 23-24
         },
         {
             "title": "Chess Try Out for Varsity",
-            "location": "Library Hall",
+            "location": "AVR High School",
             "description": "Chess varsity tryouts.",
             "days": one(d(7, 25), AFTERNOON),
         },
@@ -206,19 +199,19 @@ def _build_calendar():
         # -- AUGUST 2026 --
         {
             "title": "Symposium on Violence Against Women and Children (VAWC)",
-            "location": "Main Auditorium",
+            "location": "Highschool/College Gym",
             "description": "Symposium on VAWC.",
             "days": one(d(8, 8)),
         },
         {
             "title": "Symposium on RA No. 11313: Safe Spaces Act (Bawal Bastos Law)",
-            "location": "Main Auditorium",
+            "location": "Highschool/College Gym",
             "description": "Symposium on RA 11313 Safe Spaces Act.",
             "days": one(d(8, 8)),
         },
         {
             "title": "Buwang ng Wika Culmination",
-            "location": "Covered Court",
+            "location": "School Field Grounds",
             "description": "Buwan ng Wika culmination program.",
             "days": one(d(8, 29)),
         },
@@ -226,19 +219,19 @@ def _build_calendar():
         # -- SEPTEMBER 2026 --
         {
             "title": "Launching of the Vocation Month",
-            "location": "Covered Court",
+            "location": "School Field Grounds",
             "description": "Launching of the Vocation Month.",
             "days": one(d(9, 1), MORNING),
         },
         {
             "title": "HUMSERV Activity",
-            "location": "Function Hall",
+            "location": "Highschool/College Gym",
             "description": "Human Services activity.",
             "days": one(d(9, 12)),
         },
         {
             "title": "Leadership Training",
-            "location": "Function Hall",
+            "location": "Highschool/College Gym",
             "description": "Second leadership training session.",
             "days": one(d(9, 19)),
         },
@@ -246,43 +239,43 @@ def _build_calendar():
         # -- OCTOBER 2026 --
         {
             "title": "Launching of the Holy Rosary Month",
-            "location": "Covered Court",
+            "location": "School Field Grounds",
             "description": "Launching of the Holy Rosary Month.",
             "days": one(d(10, 1), MORNING),
         },
         {
             "title": "Clean Up Drive (CEM club)",
-            "location": "Open Grounds",
+            "location": "School Field Grounds",
             "description": "Clean-up drive organized by the CEM club.",
             "days": one(d(10, 3), MORNING),
         },
         {
             "title": "Feast of Sto. Rosario Parish",
-            "location": "Covered Court",
+            "location": "School Field Grounds",
             "description": "Feast of Sto. Rosario Parish.",
             "days": one(d(10, 7), MORNING),
         },
         {
             "title": "BSBA Activity",
-            "location": "Function Hall",
+            "location": "Highschool/College Gym",
             "description": "BSBA department activity.",
             "days": one(d(10, 10)),
         },
         {
             "title": "2nd Term Prelim Exam",
-            "location": "Main Auditorium",
+            "location": "Highschool/College Gym",
             "description": "2nd Term preliminary examinations.",
             "days": range_days(d(10, 16), 2, *FULL_DAY),  # Oct 16-17
         },
         {
             "title": "Symposium on Mental Health",
-            "location": "Main Auditorium",
+            "location": "Highschool/College Gym",
             "description": "Symposium on mental health awareness.",
             "days": one(d(10, 23)),
         },
         {
             "title": "Intramurals",
-            "location": "Gymnasium",
+            "location": "Highschool/College Gym",
             "description": (
                 "Annual intramural sports competition. "
                 "Day 1: Opening and track events. "
@@ -295,13 +288,13 @@ def _build_calendar():
         # -- NOVEMBER 2026 --
         {
             "title": "ASEP Activity",
-            "location": "Function Hall",
+            "location": "Highschool/College Gym",
             "description": "ASEP activity.",
             "days": one(d(11, 7)),
         },
         {
             "title": "2nd Prelim Final Exam",
-            "location": "Main Auditorium",
+            "location": "Highschool/College Gym",
             "description": "2nd preliminary final examinations.",
             "days": range_days(d(11, 11), 2, *FULL_DAY),  # Nov 11-12
         },
