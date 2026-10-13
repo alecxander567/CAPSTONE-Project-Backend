@@ -6,7 +6,6 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
-    UniqueConstraint,
 )
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -38,8 +37,6 @@ class Notification(Base):
     user = relationship("User", back_populates="notifications")
     event = relationship("Event", back_populates="notifications")
 
-    __table_args__ = (
-        UniqueConstraint(
-            "user_id", "event_id", "type", name="uq_user_event_notification"
-        ),
-    )
+    # NOTE: UniqueConstraint removed intentionally.
+    # A user must be able to receive one notification per event per day.
+    # The "one per day" rule is enforced in the notifier query, not the DB.

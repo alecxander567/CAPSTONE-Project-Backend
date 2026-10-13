@@ -1,5 +1,6 @@
 from datetime import datetime, timezone, timedelta
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from app.models import Notification, Event, EventDay, User
 import logging
@@ -58,12 +59,15 @@ def notify_today_events(db: Session):
             if notification_key in _sent_notifications:
                 continue
 
+            # Date-aware: only skip if this user already got notified for this
+            # event TODAY. Previous days' notifications must NOT block today's.
             existing = (
                 db.query(Notification)
                 .filter(
                     Notification.user_id == user.id,
                     Notification.event_id == event.id,
                     Notification.type == "event",
+                    func.date(Notification.timestamp) == today,
                 )
                 .first()
             )
