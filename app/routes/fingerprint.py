@@ -15,8 +15,9 @@ import random
 from pydantic import BaseModel
 from datetime import datetime, timedelta
 from app.models.attendance import Attendance, AttendanceStatus
-from app.models.events import Event, EventDay
+from app.models.events import Event
 from app.models.device import DeviceState
+from app.utils.event_time import event_has_open_window, utc_now_naive
 from app.utils.device import (
     get_device_state,
     get_all_device_states,
@@ -25,20 +26,19 @@ from app.utils.device import (
     set_system_target_device,
     clear_system_target_device,
     get_system_target_device,
-    set_active_event_on_all_devices,
     ensure_all_devices_free,
     is_device_online,
+    get_attendance_session,
+    set_attendance_session,
+    clear_attendance_on_all_devices,
     DEFAULT_DEVICE_ID,
 )
-import pytz
 import asyncio
 import threading
 from typing import Dict, Optional
 import time
 
 router = APIRouter(prefix="/fingerprints", tags=["Fingerprints"])
-
-ph_tz = pytz.timezone("Asia/Manila")
 
 PENDING_DELETE_TIMEOUT_SECONDS = 300
 
@@ -90,7 +90,6 @@ class DeviceConnectionManager:
         self.active_connections: Dict[str, WebSocket] = {}
         self.device_modes: Dict[str, str] = {}
         self.recognition_sessions: Dict[str, Optional[int]] = {}
-        self.attendance_session_id: Optional[int] = None
         self.loop: asyncio.AbstractEventLoop | None = None
 
     def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
@@ -329,6 +328,14 @@ async def start_enrollment(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    # Never re-enroll over an existing template: the old one stays on the
+    # device and would keep matching in 1:N search, mis-crediting attendance.
+    if user.status == FingerprintStatus.ENROLLED:
+        raise HTTPException(
+            status_code=409,
+            detail="User already has an enrolled fingerprint. Unenroll it before re-enrolling.",
+        )
+
     if target_device:
         target_state = get_device_state(db, target_device)
         if not is_device_online(target_state):
@@ -359,24 +366,40 @@ async def start_enrollment(
     existing_ids = {u.finger_id for u in db.query(User.finger_id).all() if u.finger_id}
     existing_ids |= _finger_ids_in_flight(db)
 
-    if len(existing_ids) > 1000:
+    if len(existing_ids) >= 1000:
         raise HTTPException(status_code=400, detail="Fingerprint storage is full")
 
-    finger_id = random.randint(1, 1000)
-    while finger_id in existing_ids:
-        finger_id = random.randint(1, 1000)
-
-    user.finger_id = finger_id
-    user.enroll_status = EnrollmentStep.PENDING
-    user.status = FingerprintStatus.PENDING
-    user.target_device = target_device
-
-    try:
-        db.commit()
-        db.refresh(user)
-    except Exception as e:
-        db.rollback()
-        raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+    # Assign a unique id and commit atomically. finger_id is UNIQUE in the
+    # users table, so if a concurrent request picked the same random id the
+    # commit fails with IntegrityError and we retry instead of returning 500.
+    finger_id = None
+    for _ in range(25):
+        candidate = random.randint(1, 1000)
+        if candidate in existing_ids:
+            continue
+        user.finger_id = candidate
+        user.enroll_status = EnrollmentStep.PENDING
+        user.status = FingerprintStatus.PENDING
+        user.target_device = target_device
+        try:
+            db.commit()
+            db.refresh(user)
+            finger_id = candidate
+            break
+        except IntegrityError:
+            db.rollback()
+            existing_ids.add(candidate)
+            user = db.query(User).filter(User.id == request.user_id).first()
+            if not user:
+                raise HTTPException(status_code=404, detail="User not found")
+        except Exception as e:
+            db.rollback()
+            raise HTTPException(status_code=500, detail=f"Database error: {str(e)}")
+    else:
+        raise HTTPException(
+            status_code=409,
+            detail="Could not allocate a unique fingerprint id. Please try again.",
+        )
 
     if target_device:
         await ws_manager.send_mode_update(target_device, "enroll")
@@ -392,8 +415,9 @@ async def start_enrollment(
     }
 
 
-_last_check_enrollment_result = None
-_last_check_enrollment_time = 0
+# Per-device cache. A single shared cache let two ESP32s receive the same
+# finger_id within the same 100 ms window and both try to enroll it.
+_enroll_cache: Dict[str, tuple[float, Optional[str]]] = {}
 _CHECK_ENROLLMENT_CACHE_MS = 100
 
 
@@ -403,14 +427,12 @@ async def check_enrollment(
     device_id: str = DEFAULT_DEVICE_ID,
     db: Session = Depends(get_db),
 ):
-    global _last_check_enrollment_result, _last_check_enrollment_time
-
     client_ip = req.client.host
 
     current_time = time.time() * 1000
-    if (current_time - _last_check_enrollment_time) < _CHECK_ENROLLMENT_CACHE_MS:
-        if _last_check_enrollment_result:
-            return PlainTextResponse(str(_last_check_enrollment_result))
+    cached = _enroll_cache.get(device_id)
+    if cached and (current_time - cached[0]) < _CHECK_ENROLLMENT_CACHE_MS and cached[1]:
+        return PlainTextResponse(str(cached[1]))
 
     state = get_device_state(db, device_id)
     touch_last_seen(db, state)
@@ -427,8 +449,7 @@ async def check_enrollment(
 
     if user:
         if user.target_device and user.target_device != device_id:
-            _last_check_enrollment_result = None
-            _last_check_enrollment_time = current_time
+            _enroll_cache[device_id] = (current_time, None)
             db.commit()
             return PlainTextResponse("none")
 
@@ -442,8 +463,7 @@ async def check_enrollment(
             db.commit()
         except Exception:
             db.rollback()
-            _last_check_enrollment_result = None
-            _last_check_enrollment_time = current_time
+            _enroll_cache[device_id] = (current_time, None)
             return PlainTextResponse("none")
 
         log_request(
@@ -451,8 +471,7 @@ async def check_enrollment(
             client_ip,
             f"| Found finger_id={user.finger_id} for device={device_id} | target_device={user.target_device}",
         )
-        _last_check_enrollment_result = user.finger_id
-        _last_check_enrollment_time = current_time
+        _enroll_cache[device_id] = (current_time, user.finger_id)
         return PlainTextResponse(str(user.finger_id))
 
     user = (
@@ -478,8 +497,7 @@ async def check_enrollment(
             client_ip,
             f"| Resuming finger_id={user.finger_id} on device={device_id}",
         )
-        _last_check_enrollment_result = user.finger_id
-        _last_check_enrollment_time = current_time
+        _enroll_cache[device_id] = (current_time, user.finger_id)
         db.commit()
         return PlainTextResponse(str(user.finger_id))
 
@@ -502,8 +520,7 @@ async def check_enrollment(
             db.commit()
             await ws_manager.send_mode_update(device_id, "idle")
 
-    _last_check_enrollment_result = None
-    _last_check_enrollment_time = current_time
+    _enroll_cache[device_id] = (current_time, None)
     db.commit()
     return PlainTextResponse("none")
 
@@ -708,10 +725,10 @@ async def cancel_operation(db: Session = Depends(get_db)):
         d.recognition_finger_id = None
         d.recognition_matched = None
         d.active_event_id = None
+        d.attendance_session_id = None
+        d.attendance_started_at = None
         d.target_device_id = None
         ws_manager.invalidate_recognition_session(d.device_id)
-
-    ws_manager.attendance_session_id = None
 
     pending_users = (
         db.query(User).filter(User.status == FingerprintStatus.PENDING).all()
@@ -776,8 +793,8 @@ async def unenroll_fingerprint(
     return {"message": "Unenrollment started", "finger_id": user.finger_id}
 
 
-_last_check_delete_result = None
-_last_check_delete_time = 0
+# Per-device cache (same reason as _enroll_cache above).
+_delete_cache: Dict[str, tuple[float, Optional[str]]] = {}
 _CHECK_DELETE_CACHE_MS = 100
 
 
@@ -787,14 +804,12 @@ async def check_delete(
     device_id: str = DEFAULT_DEVICE_ID,
     db: Session = Depends(get_db),
 ):
-    global _last_check_delete_result, _last_check_delete_time
-
     client_ip = req.client.host
 
     current_time = time.time() * 1000
-    if (current_time - _last_check_delete_time) < _CHECK_DELETE_CACHE_MS:
-        if _last_check_delete_result:
-            return PlainTextResponse(str(_last_check_delete_result))
+    cached = _delete_cache.get(device_id)
+    if cached and (current_time - cached[0]) < _CHECK_DELETE_CACHE_MS and cached[1]:
+        return PlainTextResponse(str(cached[1]))
 
     state = get_device_state(db, device_id)
     touch_last_seen(db, state)
@@ -817,8 +832,7 @@ async def check_delete(
             state.mode = "idle"
             db.commit()
             await ws_manager.send_mode_update(device_id, "idle")
-            _last_check_delete_result = None
-            _last_check_delete_time = current_time
+            _delete_cache[device_id] = (current_time, None)
             return PlainTextResponse("none")
 
         finger_id = state.pending_delete_id
@@ -828,8 +842,7 @@ async def check_delete(
             f"| device={device_id} | Found finger_id={finger_id}",
         )
         db.commit()
-        _last_check_delete_result = finger_id
-        _last_check_delete_time = current_time
+        _delete_cache[device_id] = (current_time, finger_id)
         return PlainTextResponse(str(finger_id))
 
     if state.mode == "delete":
@@ -842,8 +855,7 @@ async def check_delete(
         db.commit()
         await ws_manager.send_mode_update(device_id, "idle")
 
-    _last_check_delete_result = None
-    _last_check_delete_time = current_time
+    _delete_cache[device_id] = (current_time, None)
     db.commit()
     return PlainTextResponse("none")
 
@@ -869,10 +881,9 @@ async def start_attendance(
     ensure_all_devices_free(db, "attendance")
 
     session_id = random.randint(1, 2_147_000_000)
-    ws_manager.attendance_session_id = session_id
 
     set_mode_on_all_devices(db, "attendance")
-    set_active_event_on_all_devices(db, request.event_id)
+    set_attendance_session(db, session_id, request.event_id)
 
     return {
         "message": "Attendance mode started",
@@ -885,12 +896,22 @@ async def start_attendance(
 async def stop_attendance(db: Session = Depends(get_db)):
     print("[ATTENDANCE] Stopping attendance")
 
-    ws_manager.attendance_session_id = None
-
     set_mode_on_all_devices(db, "idle")
-    set_active_event_on_all_devices(db, None)
+    set_attendance_session(db, None, None)
 
     return {"message": "Attendance mode stopped"}
+
+
+@router.get("/attendance-session")
+def attendance_session_status(db: Session = Depends(get_db)):
+    """Lightweight status for the dashboard to restore its UI after a refresh."""
+    session_id, event_id, started_at = get_attendance_session(db)
+    return {
+        "active": session_id is not None,
+        "session_id": session_id,
+        "event_id": event_id,
+        "started_at": started_at,
+    }
 
 
 @router.get("/check-attendance")
@@ -909,12 +930,12 @@ def check_attendance(
     state = get_device_state(db, device_id)
     touch_last_seen(db, state)
 
-    session_id = ws_manager.attendance_session_id
+    session_id, session_event_id, _started_at = get_attendance_session(db)
     if session_id is None:
         db.commit()
         return {"active": False, "session_id": -1, "event_id": -1}
 
-    event_id = state.active_event_id
+    event_id = state.active_event_id or session_event_id
     if event_id is None:
         db.commit()
         return {"active": False, "session_id": -1, "event_id": -1}
@@ -958,7 +979,7 @@ def mark_attendance(
     state = get_device_state(db, device_id)
     touch_last_seen(db, state)
 
-    current_session = ws_manager.attendance_session_id
+    current_session, _session_event_id, _started_at = get_attendance_session(db)
     if current_session is None:
         db.commit()
         return PlainTextResponse("attendance_not_active")
@@ -968,7 +989,11 @@ def mark_attendance(
     if session_id == -1:
         session_id = current_session
 
-    resolved_event_id = event_id if event_id != -1 else state.active_event_id
+    resolved_event_id = (
+        event_id
+        if event_id != -1
+        else (state.active_event_id or _session_event_id)
+    )
     if resolved_event_id is None:
         db.commit()
         return PlainTextResponse("no_active_event")
@@ -986,44 +1011,14 @@ def mark_attendance(
         db.commit()
         return PlainTextResponse("no_active_event")
 
-    # ── NEW: multi-day aware time window check via EventDay ──
-    ph_now_aware = datetime.now(ph_tz)
-    today = ph_now_aware.date()
-
-    # Event must span today
-    if not (ongoing_event.start_date <= today <= ongoing_event.end_date):
+    # ── Multi-day AND overnight aware time window check ──
+    # An EventDay window whose end_time <= start_time crosses midnight, so it
+    # is also valid just after midnight on the following day.
+    if not event_has_open_window(ongoing_event):
         log_request(
             "MARK-ATTENDANCE",
             client_ip,
-            f"| device={device_id} | finger_id={finger_id} | event not in date range",
-        )
-        db.commit()
-        return PlainTextResponse("event_not_active")
-
-    # Today's specific time window
-    today_window = (
-        db.query(EventDay)
-        .filter(EventDay.event_id == ongoing_event.id)
-        .filter(EventDay.day_date == today)
-        .first()
-    )
-    if today_window is None:
-        log_request(
-            "MARK-ATTENDANCE",
-            client_ip,
-            f"| device={device_id} | finger_id={finger_id} | no window for today",
-        )
-        db.commit()
-        return PlainTextResponse("event_not_active")
-
-    event_start = ph_tz.localize(datetime.combine(today, today_window.start_time))
-    event_end = ph_tz.localize(datetime.combine(today, today_window.end_time))
-
-    if ph_now_aware < event_start or ph_now_aware > event_end:
-        log_request(
-            "MARK-ATTENDANCE",
-            client_ip,
-            f"| device={device_id} | finger_id={finger_id} | outside today's window",
+            f"| device={device_id} | finger_id={finger_id} | outside event window",
         )
         db.commit()
         return PlainTextResponse("event_not_active")
@@ -1037,7 +1032,7 @@ def mark_attendance(
         user_id=user.id,
         event_id=ongoing_event.id,
         status=AttendanceStatus.PRESENT,
-        attendance_time=datetime.now(ph_tz).replace(tzinfo=None),
+        attendance_time=utc_now_naive(),
     )
     db.add(new_attendance)
 
@@ -1422,9 +1417,9 @@ async def clear_all_pending(
         d.recognition_updated_at = None
         d.target_device_id = None
         d.active_event_id = None
+        d.attendance_session_id = None
+        d.attendance_started_at = None
         ws_manager.invalidate_recognition_session(d.device_id)
-
-    ws_manager.attendance_session_id = None
 
     try:
         db.commit()
@@ -1495,7 +1490,7 @@ def debug_device_state(db: Session = Depends(get_db)):
             }
             for u in pending_users
         ],
-        "attendance_session_id": ws_manager.attendance_session_id,
+        "attendance_session_id": get_attendance_session(db)[0],
     }
 
 

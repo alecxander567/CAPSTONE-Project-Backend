@@ -68,6 +68,16 @@ async def lifespan(app: FastAPI):
                     "ALTER TABLE device_state ADD COLUMN IF NOT EXISTS mode_updated_at TIMESTAMP"
                 )
             )
+            conn.execute(
+                text(
+                    "ALTER TABLE device_state ADD COLUMN IF NOT EXISTS attendance_session_id INTEGER"
+                )
+            )
+            conn.execute(
+                text(
+                    "ALTER TABLE device_state ADD COLUMN IF NOT EXISTS attendance_started_at TIMESTAMP"
+                )
+            )
             conn.commit()
     except Exception as e:
         logging.warning(

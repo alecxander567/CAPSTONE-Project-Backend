@@ -150,9 +150,16 @@ def heal_stale_device_modes(db: Session) -> int:
             continue
 
         if state.mode == "attendance":
-            continue
+            # Keep a live session, but expire one that was never stopped
+            # (or predates a restart and lost its started_at).
+            if (
+                state.attendance_started_at
+                and now - state.attendance_started_at
+                <= timedelta(seconds=ATTENDANCE_STALE_SECONDS)
+            ):
+                continue
 
-        if state.mode == "recognize":
+        elif state.mode == "recognize":
             ref_time = state.recognition_updated_at or state.mode_updated_at
             if ref_time and ref_time >= recognize_cutoff:
                 continue
@@ -171,6 +178,9 @@ def heal_stale_device_modes(db: Session) -> int:
         state.recognition_matched = None
         state.recognition_updated_at = None
         state.target_device_id = None
+        state.attendance_session_id = None
+        state.attendance_started_at = None
+        state.active_event_id = None
         healed += 1
 
         if stuck_mode == "enroll":
@@ -216,11 +226,31 @@ def get_active_attendance_event(db: Session) -> Optional[int]:
 
 
 def clear_attendance_on_all_devices(db: Session) -> None:
-    """Clear active_event_id and reset attendance-mode devices to idle."""
+    """Clear the attendance session and reset attendance-mode devices to idle."""
     devices = get_all_device_states(db)
     for d in devices:
         d.active_event_id = None
+        d.attendance_session_id = None
+        d.attendance_started_at = None
         if d.mode == "attendance":
             d.mode = "idle"
             d.mode_updated_at = datetime.utcnow()
     db.commit()
+
+
+def set_attendance_session(db: Session, session_id: Optional[int], event_id: Optional[int]) -> None:
+    """Pin (or clear) the attendance session on every device, persisted in the DB."""
+    now = datetime.utcnow()
+    for d in get_all_device_states(db):
+        d.attendance_session_id = session_id
+        d.attendance_started_at = now if session_id is not None else None
+        d.active_event_id = event_id
+    db.commit()
+
+
+def get_attendance_session(db: Session) -> tuple[Optional[int], Optional[int], Optional[datetime]]:
+    """Return (session_id, event_id, started_at) for the active session, if any."""
+    for d in get_all_device_states(db):
+        if d.attendance_session_id is not None:
+            return d.attendance_session_id, d.active_event_id, d.attendance_started_at
+    return None, None, None

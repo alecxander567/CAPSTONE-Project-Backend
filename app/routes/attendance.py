@@ -1,20 +1,17 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
-from datetime import datetime
 from fastapi.responses import JSONResponse
 from app.core.database import get_db
 from app.models.user import User, FingerprintStatus
 from app.models.attendance import Attendance, AttendanceStatus
-from app.models.events import Event, EventDay
+from app.models.events import Event
 from app.models.programs import Program
 from pydantic import BaseModel
-import pytz
 from sqlalchemy import extract
+from app.utils.event_time import find_ongoing_event, utc_now_naive, to_ph_iso, ph_now
 
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
-
-ph_tz = pytz.timezone("Asia/Manila")
 
 
 # ------------------- UPDATE ATTENDANCE STATUS -------------------
@@ -35,23 +32,15 @@ def update_attendance_status(
     if user.status != FingerprintStatus.ENROLLED:
         raise HTTPException(status_code=400, detail="Student not enrolled")
 
-    ph_now = datetime.now(ph_tz)
-    today = ph_now.date()
-    now = ph_now.time()
-
-    ongoing_event = (
-        db.query(Event)
-        .join(EventDay, EventDay.event_id == Event.id)
-        .filter(Event.start_date <= today)
-        .filter(Event.end_date >= today)
-        .filter(EventDay.day_date == today)
-        .filter(EventDay.start_time <= now)
-        .filter(EventDay.end_time >= now)
-        .first()
-    )
+    ongoing_event = find_ongoing_event(db)
 
     if not ongoing_event:
         raise HTTPException(status_code=400, detail="No active event")
+
+    if ongoing_event.program_id is not None and user.program_id != ongoing_event.program_id:
+        raise HTTPException(
+            status_code=400, detail="Student is not part of this event's program"
+        )
 
     attendance = (
         db.query(Attendance)
@@ -67,7 +56,7 @@ def update_attendance_status(
             user_id=user.id,
             event_id=ongoing_event.id,
             status=AttendanceStatus.PRESENT,
-            attendance_time=datetime.now(ph_tz).replace(tzinfo=None),
+            attendance_time=utc_now_naive(),
         )
         db.add(attendance)
 
@@ -94,21 +83,7 @@ def get_attendance_updates(event_id: int | None = None, db: Session = Depends(ge
         if not target_event:
             return []
     else:
-        ph_now = datetime.now(ph_tz)
-        today = ph_now.date()
-        now = ph_now.time()
-
-        target_event = (
-            db.query(Event)
-            .join(EventDay, EventDay.event_id == Event.id)
-            .filter(Event.start_date <= today)
-            .filter(Event.end_date >= today)
-            .filter(EventDay.day_date == today)
-            .filter(EventDay.start_time <= now)
-            .filter(EventDay.end_time >= now)
-            .first()
-        )
-
+        target_event = find_ongoing_event(db)
         if not target_event:
             return []
 
@@ -124,9 +99,7 @@ def get_attendance_updates(event_id: int | None = None, db: Session = Depends(ge
             "student_id_no": user.student_id_no,
             "status": record.status.value,
             "year_level": user.year_level,
-            "time": (
-                record.attendance_time.isoformat() if record.attendance_time else None
-            ),
+            "time": to_ph_iso(record.attendance_time),
         }
         for record, user in records
     ]
@@ -150,9 +123,7 @@ def get_attendance_by_event(event_id: int, db: Session = Depends(get_db)):
             "program_id": user.program_id,
             "year_level": user.year_level.value if user.year_level else None,
             "status": record.status.value,
-            "attendance_time": (
-                record.attendance_time.isoformat() if record.attendance_time else None
-            ),
+            "attendance_time": to_ph_iso(record.attendance_time),
         }
         for record, user in records
     ]
@@ -185,8 +156,10 @@ def get_attendance_per_event(year: int | None = None, db: Session = Depends(get_
 # ------------------- GET ATTENDANCE PER PROGRAM (LATEST EVENT) -------------------
 @router.get("/per-program")
 def get_attendance_per_program(db: Session = Depends(get_db)):
+    # Ignore future events: they would show 0 attendance and skew percentages.
     latest_event = (
         db.query(Event)
+        .filter(Event.start_date <= ph_now().date())
         .order_by(Event.start_date.desc(), Event.id.desc())
         .first()
     )
@@ -237,22 +210,40 @@ def get_attendance_per_program(db: Session = Depends(get_db)):
     return result
 
 
-# ------------------- GET ALL STUDENTS ATTENDANCE SUMMARY -------------------
-@router.get("/all-students-attendance")
-def get_all_students_attendance(db: Session = Depends(get_db)):
-    total_events = db.query(Event).count()
+# ------------------- SHARED ATTENDANCE SUMMARY -------------------
+def _attendance_summary(db: Session) -> list[dict]:
+    """Per-student present/absent counts.
+
+    Only events that have already started count, and program-specific events
+    only count for students in that program. Counting every event (including
+    future ones) made absences meaningless.
+    """
+    today = ph_now().date()
+    past_events = (
+        db.query(Event.id, Event.program_id).filter(Event.start_date <= today).all()
+    )
+    programs = {p.id: p for p in db.query(Program).all()}
+
+    present_by_user: dict[int, set[int]] = {}
+    rows = (
+        db.query(Attendance.user_id, Attendance.event_id)
+        .filter(Attendance.status == AttendanceStatus.PRESENT)
+        .all()
+    )
+    for user_id, event_id in rows:
+        present_by_user.setdefault(user_id, set()).add(event_id)
+
     users = db.query(User).filter(User.status == FingerprintStatus.ENROLLED).all()
 
     result = []
     for user in users:
-        present_count = (
-            db.query(Attendance)
-            .filter(Attendance.user_id == user.id)
-            .filter(Attendance.status == AttendanceStatus.PRESENT)
-            .count()
-        )
-        program = db.query(Program).filter(Program.id == user.program_id).first()
-
+        eligible = {
+            event_id
+            for event_id, program_id in past_events
+            if program_id is None or program_id == user.program_id
+        }
+        present = len(present_by_user.get(user.id, set()) & eligible)
+        program = programs.get(user.program_id)
         result.append(
             {
                 "student_id_no": user.student_id_no,
@@ -261,12 +252,18 @@ def get_all_students_attendance(db: Session = Depends(get_db)):
                 "program": program.name if program else "N/A",
                 "program_code": program.code if program else "N/A",
                 "year_level": user.year_level.value if user.year_level else None,
-                "present": present_count,
-                "absences": total_events - present_count,
-                "total_events": total_events,
+                "present": present,
+                "absences": len(eligible) - present,
+                "total_events": len(eligible),
             }
         )
+    return result
 
+
+# ------------------- GET ALL STUDENTS ATTENDANCE SUMMARY -------------------
+@router.get("/all-students-attendance")
+def get_all_students_attendance(db: Session = Depends(get_db)):
+    result = _attendance_summary(db)
     result.sort(key=lambda x: x["absences"], reverse=True)
     return result
 
@@ -274,37 +271,7 @@ def get_all_students_attendance(db: Session = Depends(get_db)):
 # ------------------- GET AT-RISK STUDENTS (3+ ABSENCES) -------------------
 @router.get("/at-risk")
 def get_at_risk_students(db: Session = Depends(get_db)):
-    total_events = db.query(Event).count()
-    if total_events == 0:
-        return []
-
-    users = db.query(User).filter(User.status == FingerprintStatus.ENROLLED).all()
-
-    result = []
-    for user in users:
-        present_count = (
-            db.query(Attendance)
-            .filter(Attendance.user_id == user.id)
-            .filter(Attendance.status == AttendanceStatus.PRESENT)
-            .count()
-        )
-        absences = total_events - present_count
-
-        if absences >= 3:
-            program = db.query(Program).filter(Program.id == user.program_id).first()
-            result.append(
-                {
-                    "student_id_no": user.student_id_no,
-                    "first_name": user.first_name,
-                    "last_name": user.last_name,
-                    "program": program.name if program else "N/A",
-                    "program_code": program.code if program else "N/A",
-                    "absences": absences,
-                    "present": present_count,
-                    "total_events": total_events,
-                }
-            )
-
+    result = [row for row in _attendance_summary(db) if row["absences"] >= 3]
     result.sort(key=lambda x: x["absences"], reverse=True)
     return result
 

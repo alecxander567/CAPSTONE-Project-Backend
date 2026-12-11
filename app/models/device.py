@@ -22,5 +22,10 @@ class DeviceState(Base):
     last_seen = Column(DateTime, nullable=True)
     active_event_id = Column(Integer, ForeignKey("events.id"), nullable=True)
 
+    # Attendance session pinned to the device(s). Stored in the DB (not just
+    # process memory) so a restart or a second worker doesn't lose it.
+    attendance_session_id = Column(Integer, nullable=True)
+    attendance_started_at = Column(DateTime, nullable=True)
+
     # System-wide target device
     target_device_id = Column(String(50), nullable=True)
